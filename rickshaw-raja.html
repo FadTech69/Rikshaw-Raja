@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rickshaw Raja</title>
+<meta name="claude:search" content="Rickshaw Raja is a 3D style endless racing game by Fadi. Drive a rickshaw, switch lanes, jump potholes, collect coins, carry passengers and use nitro. Sunset city look, Roman Urdu text.">
+<style>
+/* layout: full-screen canvas, HUD on top, one centred panel for start, pause and game over */
+:root{--night:#170f33;--cream:#fff4d6;--mango:#ffb000;--pink:#ff3d7f;--mint:#35e0b8;color-scheme:dark}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:var(--night);color:var(--cream);font-family:system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+[hidden]{display:none!important}
+#wrap{position:relative;height:100%}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#hud{position:absolute;top:10px;left:max(16px,env(safe-area-inset-left,0px));right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-wrap:wrap;gap:8px;font-weight:800;font-size:14px}
+.chip{background:rgba(23,15,51,.85);border:1px solid var(--mango);border-radius:20px;padding:5px 12px;font-variant-numeric:tabular-nums}
+button{font:inherit;font-weight:900;cursor:pointer;border:0;border-radius:30px;background:var(--mango);color:var(--night)}
+button:focus-visible{outline:3px solid var(--mint);outline-offset:2px}
+#mute{margin-left:auto;padding:5px 12px}
+#screen{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(23,15,51,.6)}
+#card{text-align:center;max-width:380px;max-height:92%;overflow:auto;background:var(--night);border:3px solid var(--mango);border-radius:22px;padding:24px;box-shadow:0 0 40px rgba(255,61,127,.55)}
+h1{margin:0;font-size:clamp(34px,10vw,50px);line-height:1;font-style:italic;color:var(--mango);text-shadow:3px 3px 0 var(--pink)}
+#msg{margin:16px 0;line-height:1.7}
+#start{font-size:19px;padding:13px 34px}
+small{display:block;margin-top:14px;color:var(--mint);font-weight:800}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" aria-label="Rickshaw Raja game"></canvas>
+  <div id="hud">
+    <span class="chip">Score <b id="score">0</b></span>
+    <span class="chip" id="lives">❤❤❤</span>
+    <span class="chip">Sawari <b id="ride">nahi</b></span>
+    <button id="mute">Awaz: On</button>
+  </div>
+  <div id="screen"><div id="card">
+    <h1 id="title">Rickshaw Raja</h1>
+    <div id="msg">
+      ◀ ▶ lane badlo &nbsp; ▲ ya Space se jump<br>
+      Mobile par swipe karo<br>
+      Gaarion se bacho, gharron ke upar se kudo<br>
+      Sawari uthao, inaam kamao. <b>N</b> wala nitro lo aur sab urao!
+    </div>
+    <button id="start">Chalo Ustad!</button>
+    <small>Developed by Fadi</small>
+  </div></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('c'), g=cv.getContext('2d');
+let W,H,hor,base,lw;
+function resize(){
+  const d=window.devicePixelRatio||1;
+  W=cv.clientWidth; H=cv.clientHeight; cv.width=W*d; cv.height=H*d; g.setTransform(d,0,0,d,0,0);
+  hor=H*.36; base=H*.88; lw=Math.min(W*.29,H*.24,190);
+}
+addEventListener('resize',resize); resize();
+
+let state='menu',score,lives,lane,px,jy,vy,objs,dist,time,gap,nitro,safe,ride,shake,pops;
+let best=0; try{best=+localStorage.getItem('rickshawBest')||0}catch(e){}
+let ac=null,muted=false;
+function beep(f,len,type,to){
+  if(muted||!ac)return;
+  const o=ac.createOscillator(),v=ac.createGain(),n=ac.currentTime;
+  o.type=type||'square'; o.frequency.setValueAtTime(f,n);
+  if(to) o.frequency.exponentialRampToValueAtTime(to,n+len);
+  v.gain.setValueAtTime(.08,n); v.gain.exponentialRampToValueAtTime(.001,n+len);
+  o.connect(v); v.connect(ac.destination); o.start(); o.stop(n+len);
+}
+function reset(){score=0;lives=3;lane=0;px=0;jy=0;vy=0;objs=[];dist=0;time=0;gap=30;nitro=0;safe=0;ride=0;shake=0;pops=[]}
+reset();
+function play(){state='play';$('screen').hidden=true}
+function start(){
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}
+  reset(); play();
+}
+function show(t,m,b){$('title').textContent=t;$('msg').innerHTML=m;$('start').textContent=b;$('screen').hidden=false}
+function pause(){if(state==='play'){state='pause';show('Chai Break','Game ruka hua hai.','Jari Rakho')}}
+function go(){state==='pause'?play():start()}
+$('start').onclick=()=>{$('start').blur();go()};
+$('mute').onclick=e=>{muted=!muted;e.target.textContent='Awaz: '+(muted?'Off':'On');e.target.blur()};
+
+function move(d){if(state!=='play')return; const n=Math.max(-1,Math.min(1,lane+d)); if(n!==lane){lane=n;beep(300,.07,'triangle',450)}}
+function jump(){if(state==='play'&&jy===0){vy=420;beep(250,.25,'sine',700)}}
+addEventListener('keydown',e=>{
+  if(e.repeat)return;
+  if(e.code==='ArrowLeft'||e.code==='KeyA')move(-1);
+  else if(e.code==='ArrowRight'||e.code==='KeyD')move(1);
+  else if(e.code==='ArrowUp'||e.code==='KeyW'||e.code==='Space'){e.preventDefault(); if(state==='play')jump(); else go()}
+  else if(e.code==='Enter'&&state!=='play'){e.preventDefault();go()}
+  else if(e.code==='KeyP'){state==='pause'?play():pause()}
+});
+let sx,sy,used=true;
+cv.addEventListener('pointerdown',e=>{sx=e.clientX;sy=e.clientY;used=false});
+cv.addEventListener('pointermove',e=>{
+  if(used)return; const dx=e.clientX-sx,dy=e.clientY-sy;
+  if(Math.abs(dx)>28&&Math.abs(dx)>Math.abs(dy)){move(dx>0?1:-1);used=true}
+  else if(dy<-28){jump();used=true}
+});
+cv.addEventListener('pointerup',e=>{
+  if(used)return; used=true; const x=e.clientX/W;
+  x<.35?move(-1):x>.65?move(1):jump();
+});
+addEventListener('blur',pause);
+
+const rand=(a,b)=>a+Math.random()*(b-a), pick=a=>a[Math.floor(Math.random()*a.length)];
+function spawn(){
+  const l=[-1,0,1].sort(()=>Math.random()-.5);
+  const add=(type,lane,z)=>objs.push({type,lane,z:z||90,c:pick(['#e63946','#2a9df4','#8d5cf6','#2bb673','#f4f1de'])});
+  add(pick(['car','car','bus','hole']),l[0]);
+  if(time>12&&Math.random()<.45) add(pick(['car','hole']),l[1]);
+  const free=l[2], r=Math.random();
+  if(r<.05) add('nitro',free);
+  else if(r<.2&&!ride) add('man',free);
+  else if(r<.8) for(let i=0;i<3;i++) add('coin',free,90+i*5);
+}
+function pop(text,color){pops.push({text,color,life:1.2,y:H*.5})}
+function crash(){
+  lives--; safe=1.8; shake=.4; beep(140,.5,'sawtooth',40);
+  if(ride){ride=0;pop('Sawari naraz ho gayi!','#ff3d7f')} else pop('Thah!','#ff3d7f');
+  if(lives<=0){
+    state='over';
+    const s=Math.floor(score), record=s>best;
+    if(record){best=s;try{localStorage.setItem('rickshawBest',s)}catch(e){}}
+    show('Game Over',`Score: <b>${s}</b><br>Faasla: <b>${Math.floor(dist/3)} m</b><br>Best: <b>${best}</b>${record?'<br><b>Naya record!</b>':''}`,'Dobara Chalao');
+  }
+}
+function hit(o){
+  if(o.type==='coin'){score+=10;beep(900,.09,'square',1400);o.gone=true}
+  else if(o.type==='nitro'){nitro=5;pop('NITRO!','#35e0b8');beep(200,.6,'sawtooth',900);o.gone=true}
+  else if(o.type==='man'){ride=200;pop('Sawari beth gayi','#35e0b8');beep(600,.15);o.gone=true}
+  else if(nitro>0){o.gone=true;score+=25;shake=.15;pop('+25 Urr gaya!','#ffb000');beep(120,.2,'square',60)}
+  else if(!safe&&!(o.type==='hole'&&jy>18)){o.done=true;crash()}
+}
+function update(dt){
+  time+=dt;
+  const speed=Math.min(58,26+time*.45)*(nitro>0?1.6:1), step=speed*dt;
+  dist+=step; score+=step*.4;
+  nitro=Math.max(0,nitro-dt); if(nitro>0)safe=.6; else safe=Math.max(0,safe-dt);
+  px+=(lane-px)*Math.min(1,dt*14);
+  if(vy||jy){jy+=vy*dt;vy-=1300*dt;if(jy<=0){jy=0;vy=0}}
+  gap-=step; if(gap<=0){spawn();gap=speed*Math.max(.8,1.3-time*.006)}
+  if(ride){ride-=step/3;if(ride<=0){ride=0;score+=200;pop('Manzil! +200','#ffb000');beep(500,.4,'triangle',1500)}}
+  for(const o of objs){
+    o.z-=step;
+    const long=o.type==='bus'?3:1.2;
+    if(!o.gone&&!o.done&&o.z<1&&o.z>-long&&Math.abs(o.lane-px)<.6) hit(o);
+    if(state!=='play')break;
+  }
+  objs=objs.filter(o=>!o.gone&&o.z>-4);
+}
+
+function box(x,y,w,h,r,c){g.fillStyle=c;g.beginPath();g.roundRect?g.roundRect(x,y,w,h,r):g.rect(x,y,w,h);g.fill()}
+function oval(x,y,rx,ry,c){g.fillStyle=c;g.beginPath();g.ellipse(x,y,rx,ry,0,0,7);g.fill()}
+function word(t,x,y,size,c){g.fillStyle=c;g.font=`900 ${size}px system-ui`;g.textAlign='center';g.fillText(t,x,y)}
+const scale=z=>8/(8+z);
+const at=(lanePos,z)=>{const s=scale(z);return{s,x:W/2+lanePos*lw*s,y:hor+(base-hor)*s}};
+function quad(a,b,c,d,z1,z2,col){
+  const p=at(a,z1),q=at(b,z1),r=at(c,z2),t=at(d,z2);
+  g.fillStyle=col;g.beginPath();g.moveTo(p.x,p.y);g.lineTo(q.x,q.y);g.lineTo(r.x,r.y);g.lineTo(t.x,t.y);g.fill();
+}
+function sprite(o){
+  const p=at(o.lane,o.z), k=p.s*lw/100;
+  g.save();g.translate(p.x,p.y);g.scale(k,k);
+  if(o.type!=='hole') oval(0,0,42,9,'rgba(0,0,0,.35)');
+  if(o.type==='car'){
+    box(-38,-20,16,22,4,'#111');box(22,-20,16,22,4,'#111');
+    box(-42,-48,84,36,10,o.c);box(-30,-76,60,32,12,o.c);box(-23,-70,46,21,6,'#26334d');
+    box(-37,-37,16,9,3,'#ff2a2a');box(21,-37,16,9,3,'#ff2a2a');box(-13,-30,26,10,2,'#fff4d6');
+  } else if(o.type==='bus'){
+    box(-42,-22,18,24,4,'#111');box(24,-22,18,24,4,'#111');
+    box(-46,-140,92,126,12,'#d62872');box(-46,-92,92,12,0,'#ffb000');box(-37,-130,74,32,6,'#26334d');
+    word('HORN DO',0,-62,15,'#fff4d6');word('RASTA LO',0,-44,15,'#35e0b8');
+    box(-38,-30,14,10,3,'#ff2a2a');box(24,-30,14,10,3,'#ff2a2a');
+  } else if(o.type==='hole'){
+    oval(0,0,44,13,'#8b7a66');oval(0,1,35,9,'#14100c');
+  } else if(o.type==='coin'){
+    const w=Math.abs(Math.cos(time*5+o.z*.1))*20+3;
+    oval(0,-36,w,23,'#ffb000');oval(0,-36,w*.65,15,'#ffd85c');
+  } else if(o.type==='nitro'){
+    oval(0,-40,30,30,'#35e0b8');word('N',0,-28,36,'#170f33');
+  } else {
+    box(-13,-34,9,34,3,'#333');box(4,-34,9,34,3,'#333');box(-18,-78,36,48,10,'#35e0b8');
+    oval(0,-92,14,15,'#c98b5e');box(14,-112,8,40,4,'#35e0b8');word('TAXI!',0,-124,18,'#fff4d6');
+  }
+  g.restore();
+}
+function rickshaw(){
+  const p=at(px,0), k=lw/100;
+  g.save();g.translate(p.x,p.y);g.scale(k,k);
+  oval(0,2,46-jy*.08,10,'rgba(0,0,0,.4)');
+  g.translate(0,-jy*.6);g.rotate((lane-px)*.16);
+  if(safe&&!nitro&&Math.floor(time*14)%2) g.globalAlpha=.35;
+  if(nitro>0) for(const x of [-24,24]){oval(x,6,8,18+Math.random()*16,'#35e0b8');oval(x,2,4,10,'#fff')}
+  box(-45,-24,16,28,6,'#0b0b0b');box(29,-24,16,28,6,'#0b0b0b');
+  box(-40,-58,80,46,9,'#128a55');box(-40,-58,80,9,3,'#ffb000');
+  box(-38,-108,76,54,6,'#24183f');box(-40,-108,9,56,3,'#128a55');box(31,-108,9,56,3,'#128a55');
+  if(ride){oval(-12,-82,11,12,'#c98b5e');box(-26,-72,28,18,6,'#35e0b8')}
+  oval(15,-84,10,11,'#b97a50');box(3,-74,25,20,6,'#fff4d6');
+  box(-44,-132,88,27,14,'#ffb000');
+  for(let i=-36;i<=36;i+=12) oval(i,-105,4,6,i%24?'#ff3d7f':'#35e0b8');
+  word('FADI',0,-112,17,'#170f33');
+  word('★ RAJA ★',0,-32,14,'#fff4d6');
+  box(-36,-24,14,8,3,'#ff2a2a');box(22,-24,14,8,3,'#ff2a2a');
+  g.restore();
+}
+function draw(){
+  g.save();
+  if(shake>0) g.translate(rand(-8,8),rand(-8,8));
+  const sky=g.createLinearGradient(0,0,0,hor);
+  sky.addColorStop(0,'#2a1763');sky.addColorStop(.6,'#c23b7a');sky.addColorStop(1,'#ffb25b');
+  g.fillStyle=sky;g.fillRect(-10,-10,W+20,hor+10);
+  oval(W*.5,hor-20,Math.min(W,H)*.12,Math.min(W,H)*.12,'#ffe08a');
+  for(let i=0,x=-10;x<W;i++,x+=34){
+    const h=22+(i*53)%68;g.fillStyle='#3b2364';g.fillRect(x,hor-h,30,h);
+    g.fillStyle='#ffd166';for(let y=hor-h+8;y<hor-6;y+=14) if((i+y|0)%3) g.fillRect(x+8,y,5,6);
+  }
+  g.fillStyle='#4a2f4f';g.fillRect(-10,hor,W+20,H-hor+10);
+  quad(-1.6,1.6,1.6,-1.6,-3,400,'#34344a');
+  for(const side of [-1,1]) quad(side*1.6,side*1.72,side*1.72,side*1.6,-3,400,'#ffb000');
+  for(let z=-(dist%10);z<110;z+=10){
+    if(z<-3)continue;
+    for(const l of [-.5,.5]) quad(l-.025,l+.025,l+.025,l-.025,z,z+4,'#fff4d6');
+  }
+  for(let i=9;i>=0;i--){
+    const z=i*11-(dist%11);
+    for(const side of [-1,1]){
+      const p=at(side*2.25,z),k=p.s*lw/100;
+      g.save();g.translate(p.x,p.y);g.scale(k,k);
+      box(-5,-150,10,150,4,'#6b4226');
+      for(const a of [-2.6,-2,-1.1,-.5,.3,3.4]){
+        g.strokeStyle='#1f9d6b';g.lineWidth=11;g.lineCap='round';g.beginPath();g.moveTo(0,-150);
+        g.quadraticCurveTo(Math.cos(a)*40,-170+Math.sin(a)*30,Math.cos(a)*68,-142+Math.sin(a)*40);g.stroke();
+      }
+      g.restore();
+    }
+  }
+  objs.sort((a,b)=>b.z-a.z);
+  objs.filter(o=>o.z>0).forEach(sprite);
+  rickshaw();
+  objs.filter(o=>o.z<=0).forEach(sprite);
+  g.restore();
+  for(const p of pops){g.globalAlpha=Math.min(1,p.life);word(p.text,W/2+2,p.y+2,26,'#170f33');word(p.text,W/2,p.y,26,p.color)}
+  g.globalAlpha=1;
+  word('Developer: Fadi',70,H-12,12,'#fff4d6');
+}
+let last=0;
+function loop(now){
+  const dt=Math.min(.033,(now-last)/1000||0);last=now;
+  if(state==='play') update(dt);
+  if(state!=='pause'){
+    shake=Math.max(0,shake-dt);
+    for(const p of pops){p.life-=dt;p.y-=40*dt}
+    pops=pops.filter(p=>p.life>0);
+  }
+  draw();
+  $('score').textContent=Math.floor(score);
+  $('lives').textContent='❤'.repeat(Math.max(0,lives))+'♡'.repeat(3-Math.max(0,lives));
+  $('ride').textContent=ride?Math.ceil(ride)+' m':'nahi';
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
